@@ -1,2 +1,5 @@
-# Xray-core
-huzf Xray-core runtime releases
+# Xray-core (huzf Edition)
+
+Official Xray-core runtime release repository for [huzf panel](https://github.com/Mr-huzhifei/vpn).
+
+- Current Release: `v1.0`
