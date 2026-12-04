@@ -1,9 +1,10 @@
-name: Publish Xray v1.0 Assets
+name: Publish Xray-core kernel assets
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: write
@@ -12,14 +13,67 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Download upstream runtime packages and attach to v1.0 release
+      - name: Resolve upstream Xray-core release
+        id: upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p dist
-          cd dist
-          for pkg in Xray-linux-64.zip Xray-linux-arm64-v8a.zip Xray-linux-32.zip Xray-linux-arm32-v7a.zip Xray-linux-arm32-v6.zip Xray-linux-arm32-v5.zip Xray-linux-s390x.zip Xray-windows-64.zip Xray-windows-32.zip Xray-windows-arm64-v8a.zip Xray-macos-64.zip Xray-macos-arm64-v8a.zip; do
-            curl -sfLRO "https://github.com/XTLS/Xray-core/releases/latest/download/${pkg}" || true
+          tag="${XRAY_UPSTREAM_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh api repos/XTLS/Xray-core/releases/latest --jq .tag_name)
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Upstream tag: $tag"
+
+      - name: Download upstream binaries and repack as flat assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -eu
+          mkdir -p dist work
+          base="https://github.com/XTLS/Xray-core/releases/download/${UPSTREAM_TAG}"
+
+          # 上游 zip 名 -> 面板需要的扁平文件名
+          pairs="
+          Xray-linux-64.zip:xray-linux-amd64
+          Xray-linux-arm64-v8a.zip:xray-linux-arm64
+          Xray-linux-arm32-v7a.zip:xray-linux-armv7
+          Xray-linux-arm32-v6.zip:xray-linux-armv6
+          Xray-linux-arm32-v5.zip:xray-linux-armv5
+          Xray-linux-32.zip:xray-linux-386
+          Xray-linux-s390x.zip:xray-linux-s390x
+          Xray-windows-64.zip:xray-windows-amd64.exe
+          "
+
+          printf '%s\n' "$pairs" | while IFS=: read -r zip flat; do
+            [ -n "$zip" ] || continue
+            echo "Fetching $zip -> $flat"
+            curl -fL --connect-timeout 15 --max-time 900 --retry 3 -o "work/$zip" "$base/$zip"
+            rm -rf work/extract
+            mkdir -p work/extract
+            unzip -o -q "work/$zip" -d work/extract
+            found=$(find work/extract -type f -name 'xray*' ! -name '*.sig' ! -name '*.txt' | head -n1)
+            if [ -z "$found" ]; then
+              echo "No xray binary inside $zip" >&2
+              exit 1
+            fi
+            cp "$found" "dist/$flat"
           done
-          gh release view v1.0 --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || gh release create v1.0 --repo "${GITHUB_REPOSITORY}" --title "v1.0" --notes "huzf Xray-core v1.0 release"
-          gh release upload v1.0 *.zip --clobber --repo "${GITHUB_REPOSITORY}"
+
+          chmod +x dist/xray-linux-* || true
+          ls -l dist
+
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          tag="${GITHUB_REF_NAME}"
+          if [ -z "$tag" ] || [ "$tag" = "main" ]; then
+            echo "workflow_dispatch without tag: nothing to publish" >&2
+            exit 0
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "huzf Xray-core ${tag}" --notes "Xray-core kernel assets for huzf panel ${tag}"
+          gh release upload "$tag" dist/xray-linux-* dist/xray-windows-amd64.exe --clobber --repo "$GITHUB_REPOSITORY"
