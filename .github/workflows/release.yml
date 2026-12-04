@@ -2,6 +2,10 @@ name: Publish Xray-core kernel assets
 
 on:
   workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "上游 XTLS/Xray-core tag（留空使用最新）"
+        required: false
   push:
     tags:
       - "v*.*.*"
@@ -18,7 +22,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="${XRAY_UPSTREAM_TAG:-}"
+          tag="${{ inputs.upstream_tag }}"
           if [ -z "$tag" ]; then
             tag=$(gh api repos/XTLS/Xray-core/releases/latest --jq .tag_name)
           fi
@@ -27,41 +31,38 @@ jobs:
 
       - name: Download upstream binaries and repack as flat assets
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
         run: |
           set -eu
-          mkdir -p dist work
+          mkdir -p dist
           base="https://github.com/XTLS/Xray-core/releases/download/${UPSTREAM_TAG}"
 
-          # 上游 zip 名 -> 面板需要的扁平文件名
-          pairs="
-          Xray-linux-64.zip:xray-linux-amd64
-          Xray-linux-arm64-v8a.zip:xray-linux-arm64
-          Xray-linux-arm32-v7a.zip:xray-linux-armv7
-          Xray-linux-arm32-v6.zip:xray-linux-armv6
-          Xray-linux-arm32-v5.zip:xray-linux-armv5
-          Xray-linux-32.zip:xray-linux-386
-          Xray-linux-s390x.zip:xray-linux-s390x
-          Xray-windows-64.zip:xray-windows-amd64.exe
-          "
-
-          printf '%s\n' "$pairs" | while IFS=: read -r zip flat; do
+          # 格式：upstream-zip|zip 内二进制|输出的扁平文件名
+          while IFS='|' read -r zip binary outname; do
             [ -n "$zip" ] || continue
-            echo "Fetching $zip -> $flat"
-            curl -fL --connect-timeout 15 --max-time 900 --retry 3 -o "work/$zip" "$base/$zip"
-            rm -rf work/extract
-            mkdir -p work/extract
-            unzip -o -q "work/$zip" -d work/extract
-            found=$(find work/extract -type f -name 'xray*' ! -name '*.sig' ! -name '*.txt' | head -n1)
-            if [ -z "$found" ]; then
-              echo "No xray binary inside $zip" >&2
+            echo "Fetching $zip:$binary -> $outname"
+            curl -fL --connect-timeout 15 --max-time 900 --retry 3 -o kernel.zip "$base/$zip"
+            rm -rf extract
+            mkdir -p extract
+            unzip -o -q kernel.zip "$binary" -d extract
+            if [ ! -f "extract/$binary" ]; then
+              echo "Missing $binary inside $zip" >&2
               exit 1
             fi
-            cp "$found" "dist/$flat"
-          done
+            cp "extract/$binary" "dist/$outname"
+            rm -f kernel.zip
+          done <<'ASSETS'
+          Xray-linux-64.zip|xray|xray-linux-amd64
+          Xray-linux-arm64-v8a.zip|xray|xray-linux-arm64
+          Xray-linux-arm32-v7a.zip|xray|xray-linux-armv7
+          Xray-linux-arm32-v6.zip|xray|xray-linux-armv6
+          Xray-linux-arm32-v5.zip|xray|xray-linux-armv5
+          Xray-linux-32.zip|xray|xray-linux-386
+          Xray-linux-s390x.zip|xray|xray-linux-s390x
+          Xray-windows-64.zip|xray.exe|xray-windows-amd64.exe
+          ASSETS
 
-          chmod +x dist/xray-linux-* || true
+          chmod 755 dist/xray-linux-*
           ls -l dist
 
       - name: Upload assets to release
@@ -71,9 +72,12 @@ jobs:
           set -eu
           tag="${GITHUB_REF_NAME}"
           if [ -z "$tag" ] || [ "$tag" = "main" ]; then
-            echo "workflow_dispatch without tag: nothing to publish" >&2
+            echo "Manual run without a tag: assets built but not published." >&2
+            ls -l dist
             exit 0
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "huzf Xray-core ${tag}" --notes "Xray-core kernel assets for huzf panel ${tag}"
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --title "huzf Xray-core ${tag}" \
+              --notes "Xray-core kernel assets for huzf panel ${tag}"
           gh release upload "$tag" dist/xray-linux-* dist/xray-windows-amd64.exe --clobber --repo "$GITHUB_REPOSITORY"
