@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_tag:
-        description: "上游 XTLS/Xray-core tag（留空使用最新）"
+        description: "上游 XTLS/Xray-core tag（留空则读取清单中该 tag 的 upstream）"
         required: false
   push:
     tags:
@@ -17,12 +17,24 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      - name: Check out manifest
+        uses: actions/checkout@v4
+
       - name: Resolve upstream Xray-core release
         id: upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          tag="${{ inputs.upstream_tag }}"
+          set -eu
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            # 从清单里读该版本对应的上游 tag，保证重建与首次构建用的是同一上游版本。
+            tag=$(jq -r --arg v "$RELEASE_TAG" \
+              '.versions[]? | select(.version == $v) | .upstream // empty' \
+              xray-version-list.json | head -n1)
+          fi
           if [ -z "$tag" ]; then
             tag=$(gh api repos/XTLS/Xray-core/releases/latest --jq .tag_name)
           fi
@@ -65,6 +77,11 @@ jobs:
           chmod 755 dist/xray-linux-*
           ls -l dist
 
+      - name: Verify amd64 binary runs
+        run: |
+          set -eu
+          ./dist/xray-linux-amd64 -version | head -3
+
       - name: Upload assets to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -79,5 +96,5 @@ jobs:
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
               --title "huzf Xray-core ${tag}" \
-              --notes "Xray-core kernel assets for huzf panel ${tag}"
+              --notes "Xray-core ${tag} (upstream ${UPSTREAM_TAG:-see log}) for huzf panel"
           gh release upload "$tag" dist/xray-linux-* dist/xray-windows-amd64.exe --clobber --repo "$GITHUB_REPOSITORY"
